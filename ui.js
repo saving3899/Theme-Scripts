@@ -2,6 +2,7 @@
 // 창은 열 때만 만들고, 닫으면 지운다. 열려 있지 않을 때는 아무 일도 하지 않는다.
 
 import { runs, status, isRaw, hooks } from './runner.js';
+import { initPicker, openPicker, drawFavs, themeNames } from './picker.js';
 
 const ICON = {
     code: 'M8 7l-5 5 5 5M16 7l5 5-5 5M13 5l-2 14',
@@ -15,10 +16,12 @@ const ICON = {
     redo: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
     trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13',
     expand: 'M4 10V4h6M20 14v6h-6M4 4l7 7M20 20l-7-7',
+    find: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.3 15.3L20 20',
+    star: 'M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z',
     shrink: 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5',
 };
 export const svg = (k, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON[k]}"/></svg>`;
-const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+export const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 /** 받침이 있으면 a, 없으면 b (이름 뒤 조사) */
 export const josa = (word, a, b) => {
     const c = String(word).trim().slice(-1).charCodeAt(0);
@@ -34,8 +37,9 @@ let edit = null;         // 편집 창 { dlg, s, draft, tab }
 
 export function initUI(a) {
     api = a;
-    hooks.change = () => { if (win) drawList(); if (edit) drawStatus(); updateButton(); };
+    hooks.change = () => { if (win) drawList(); if (edit) drawStatus(); updateButton(); drawFavs(); };
     placeButton();
+    initPicker(a);
 }
 
 // ---------- 테마 줄의 단추 ----------
@@ -60,18 +64,20 @@ function updateButton() {
 }
 
 // ---------- 공통 ----------
-function dialog(cls, label) {
+export function dialog(cls, label) {
     const d = document.createElement('dialog');
     d.className = 'ths-win ' + cls;
     d.setAttribute('aria-label', label);
     document.body.append(d);
+    // 실리태번은 패널 바깥을 누르면 열려 있던 패널을 닫는다. 이 창을 누른 것은 바깥을 누른 것이 아니므로 알리지 않는다
+    for (const t of ['mousedown', 'touchstart']) d.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
     // 바깥(배경막)을 누르면 닫는다. 누른 곳과 뗀 곳이 모두 바깥일 때만.
     let down = null;
     d.addEventListener('pointerdown', (e) => { down = e.target; });
     d.addEventListener('click', (e) => { if (e.target === d && down === d) d.dispatchEvent(new Event('cancel', { cancelable: true })); });
     return d;
 }
-const head = (icon, title, sub = '') => `<div class="ths-hd"><span class="ths-hd-ic">${svg(icon)}</span><b>${title}</b><small>${sub}</small><button type="button" class="ths-ib ths-x" aria-label="닫기" title="닫기">${svg('x', 13)}</button></div>`;
+export const head = (icon, title, sub = '') => `<div class="ths-hd"><span class="ths-hd-ic">${svg(icon)}</span><b>${title}</b><small>${sub}</small><button type="button" class="ths-ib ths-x" aria-label="닫기" title="닫기">${svg('x', 13)}</button></div>`;
 
 function stateOf(s) {
     if (s.on && s.approved === false) return 'ask';
@@ -86,7 +92,7 @@ function revertChip(s) {
         : `<span class="ths-st ths-out">${svg('check', 11)}끄면 모두 되돌림</span>`;
 }
 function themeChips(s) {
-    const have = new Set([...document.querySelectorAll('#themes option')].map(o => o.value));
+    const have = new Set(themeNames());
     const c = (s.themes || []).map(t => have.has(t) ? `<span class="ths-chp">${esc(t)}</span>` : `<span class="ths-chp ths-miss" title="이 테마 파일이 없습니다">${esc(t)}</span>`);
     if (!c.length) c.push('<span class="ths-chp ths-none">묶은 테마 없음</span>');
     return c.join('');
@@ -137,7 +143,7 @@ function drawList() {
     win.innerHTML = `${head('code', '테마 스크립트', `스크립트 ${cfg.scripts.length}`)}
 <div class="ths-bd">
 <label class="ths-ck"><input type="checkbox" data-act="auto"${cfg.on ? ' checked' : ''}><span>테마에 맞춰 스크립트를 자동으로 켜고 끄기</span></label>
-<div class="ths-now"><span class="ths-lbl">지금 테마</span><span class="ths-chp" title="${esc(now)}">${esc(now || '없음')}</span><span class="ths-st${n ? ' ths-run' : ''}">${n ? `스크립트 ${n}개 실행 중` : '실행 중인 스크립트 없음'}</span></div>
+<div class="ths-now"><span class="ths-lbl">지금 테마</span><span class="ths-chp" title="${esc(now)}"><span>${esc(now || '없음')}</span></span><span class="ths-st${n ? ' ths-run' : ''}">${n ? `스크립트 ${n}개 실행 중` : '실행 중인 스크립트 없음'}</span></div>
 <div class="ths-cap">스크립트 ${cfg.scripts.length}</div>
 ${cards || '<p class="ths-hlp ths-empty">아직 스크립트가 없습니다. 테마와 함께 받은 스크립트 파일을 가져오기로 넣으세요.</p>'}
 <div class="ths-btns"><button type="button" class="ths-mb ths-pri" data-act="new">${svg('plus', 13)}새 스크립트</button><button type="button" class="ths-mb" data-act="import">${svg('imp', 13)}가져오기</button><button type="button" class="ths-mb" data-act="exportAll"${cfg.scripts.length ? '' : ' disabled'}>${svg('exp', 13)}모두 내보내기</button></div>
@@ -252,15 +258,10 @@ async function closeEdit(force = false) {
     edit = null;
     win?.querySelector(`[data-act="edit"][data-id="${CSS.escape(from)}"]`)?.focus();
 }
-function themeOptions() {
-    const have = new Set(edit.draft.themes);
-    const names = [...document.querySelectorAll('#themes option')].map(o => o.value).filter(v => v && !have.has(v));
-    return `<option value="">테마 추가…</option>${names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}`;
-}
 function drawThemes() {
     const box = edit.dlg.querySelector('.ths-themes');
-    const have = new Set([...document.querySelectorAll('#themes option')].map(o => o.value));
-    box.innerHTML = `${edit.draft.themes.map((t, i) => `<span class="ths-chp ths-tag${have.has(t) ? '' : ' ths-miss'}"${have.has(t) ? '' : ' title="이 테마 파일이 없습니다"'}>${esc(t)}<button type="button" data-act="untheme" data-i="${i}" aria-label="${esc(t)} 빼기" title="빼기">${svg('x', 10)}</button></span>`).join('')}<select class="ths-sel" data-f="addTheme" aria-label="묶을 테마 추가">${themeOptions()}</select>`;
+    const have = new Set(themeNames());
+    box.innerHTML = `${edit.draft.themes.map((t, i) => `<span class="ths-chp ths-tag${have.has(t) ? '' : ' ths-miss'}"${have.has(t) ? '' : ' title="이 테마 파일이 없습니다"'}>${esc(t)}<button type="button" data-act="untheme" data-i="${i}" aria-label="${esc(t)} 빼기" title="빼기">${svg('x', 10)}</button></span>`).join('')}<button type="button" class="ths-mb" data-act="addTheme">${svg('plus', 13)}테마 추가</button>`;
 }
 function drawEdit() {
     const { dlg, draft: d, tab } = edit;
@@ -292,12 +293,6 @@ function onEditInput(e) {
     switch (t.dataset.f) {
         case 'name': d.name = t.value; break;
         case 'code': d[edit.tab] = t.value; break;
-        case 'addTheme':
-            if (e.type !== 'change' || !t.value) return;
-            d.themes.push(t.value);
-            drawThemes();
-            edit.dlg.querySelector('[data-f="addTheme"]').focus();
-            break;
     }
 }
 async function onEditClick(e) {
@@ -309,8 +304,16 @@ async function onEditClick(e) {
         case 'untheme':
             d.themes.splice(+b.dataset.i, 1);
             drawThemes();
-            edit.dlg.querySelector('[data-f="addTheme"]').focus();
+            edit.dlg.querySelector('[data-act="addTheme"]').focus();
             return;
+        case 'addTheme':
+            return openPicker({
+                title: '묶을 테마 고르기',
+                on: (n) => d.themes.includes(n),
+                first: new Set(d.themes),
+                pick: (n) => { const i = d.themes.indexOf(n); i < 0 ? d.themes.push(n) : d.themes.splice(i, 1); drawThemes(); },
+                back: () => edit?.dlg.querySelector('[data-act="addTheme"]'),
+            });
         case 'tab':
             edit.tab = b.dataset.t;
             for (const x of edit.dlg.querySelectorAll('[data-act="tab"]')) x.setAttribute('aria-selected', String(x === b));
